@@ -235,6 +235,50 @@ mod tests {
         limiter.buckets.lock().unwrap().len()
     }
 
+    /// An IPv6 client is handed a /64, so its addresses must share one
+    /// bucket; another /64 and every IPv4 address keep their own
+    /// (vauchi/private#945).
+    // @internal
+    #[test]
+    fn ipv6_rate_limit_is_per_64() {
+        let limiter = RateLimiter::with_clock(2, 0, Arc::new(FakeClock::new()));
+        let allowed = |address: &str| limiter.check(address.parse().unwrap());
+
+        let one_subscriber = [
+            allowed("2001:db8:1:2::1"),
+            allowed("2001:db8:1:2:ffff:ffff:ffff:ffff"),
+            allowed("2001:db8:1:2:aaaa::7"),
+        ];
+        let another_subscriber = allowed("2001:db8:1:3::1");
+        let ipv4_neighbours = [
+            allowed("192.0.2.1"),
+            allowed("192.0.2.1"),
+            allowed("192.0.2.2"),
+        ];
+
+        assert_eq!(
+            (one_subscriber, another_subscriber, ipv4_neighbours),
+            ([true, true, false], true, [true, true, true])
+        );
+    }
+
+    /// `::ffff:a.b.c.d` is an IPv4 client seen through a dual-stack socket.
+    // @internal
+    #[test]
+    fn an_ipv4_mapped_address_shares_the_bucket_of_its_ipv4_address() {
+        let limiter = RateLimiter::with_clock(2, 0, Arc::new(FakeClock::new()));
+        let allowed = |address: &str| limiter.check(address.parse().unwrap());
+
+        let one_client = [
+            allowed("192.0.2.1"),
+            allowed("::ffff:192.0.2.1"),
+            allowed("192.0.2.1"),
+        ];
+        let its_neighbour = allowed("::ffff:192.0.2.2");
+
+        assert_eq!((one_client, its_neighbour), ([true, true, false], true));
+    }
+
     // @internal
     #[test]
     fn an_unbounded_limiter_keeps_a_bucket_per_ip() {
