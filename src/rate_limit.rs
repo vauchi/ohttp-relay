@@ -81,6 +81,27 @@ pub struct RateLimiter {
     max_buckets: usize,
 }
 
+/// The address a client's requests are counted under.
+///
+/// A provider hands an IPv6 client a /64, which is 2^64 addresses: counted
+/// one by one, that client would never meet its limit. So IPv6 is counted
+/// by its /64 prefix, and an IPv4-mapped address (`::ffff:a.b.c.d`, an IPv4
+/// client on a dual-stack socket) as the IPv4 address it is
+/// (vauchi/private#945).
+fn limited_as(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let mut segments = v6.segments();
+                segments[4..].fill(0);
+                IpAddr::V6(segments.into())
+            }
+        },
+    }
+}
+
 impl RateLimiter {
     /// Create a new rate limiter using the system clock.
     ///
@@ -146,7 +167,7 @@ impl RateLimiter {
         let now = self.clock.now();
 
         let bucket = buckets
-            .entry(ip)
+            .entry(limited_as(ip))
             .or_insert_with(|| TokenBucket::new(f64::from(self.capacity), now));
 
         let allowed = bucket.check(f64::from(self.capacity), self.refill_rate, now);
